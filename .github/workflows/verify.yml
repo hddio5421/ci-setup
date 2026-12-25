@@ -1,0 +1,161 @@
+name: Verify ci-setup Action
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-requirements-and-fonts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create temporary requirements file
+        shell: bash
+        run: |
+          cat <<'EOF' > temp_requirements.txt
+          requests
+          matplotlib
+          pillow
+          EOF
+
+      - name: Run ci-setup with requirements and fonts
+        uses: ./
+        with:
+          python-version: '3.11'
+          requirements: temp_requirements.txt
+          fonts: 'true'
+
+      - name: Verify imports and Noto Sans TC rendering
+        shell: bash
+        run: |
+          python - <<'PY'
+          import warnings
+          from pathlib import Path
+          import requests
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          from matplotlib import font_manager
+          from PIL import Image, ImageDraw, ImageFont
+
+          font_path = Path("/usr/share/fonts/opentype/noto/NotoSansTC-Regular.otf")
+          assert font_path.exists(), f"Missing font file: {font_path}"
+
+          font_manager.fontManager.addfont(str(font_path))
+          family = font_manager.FontProperties(fname=str(font_path)).get_name()
+          plt.rcParams["font.sans-serif"] = [family, "sans-serif"]
+
+          with warnings.catch_warnings(record=True) as caught:
+              warnings.simplefilter("always")
+              fig, ax = plt.subplots(figsize=(6, 2))
+              ax.text(0.5, 0.5, "台股回測與籌碼追蹤測試 123.45%", ha="center", va="center")
+              fig.savefig("verify_chart.png", dpi=100)
+              plt.close(fig)
+
+          glyph_warnings = [
+              str(w.message)
+              for w in caught
+              if "missing from font" in str(w.message).lower() or "glyph" in str(w.message).lower()
+          ]
+          assert not glyph_warnings, f"Glyph warnings detected: {glyph_warnings}"
+
+          img = Image.new("RGB", (400, 60), "white")
+          draw = ImageDraw.Draw(img)
+          pil_font = ImageFont.truetype(str(font_path), 24)
+          draw.text((10, 15), "繁體中文測試 OK", font=pil_font, fill="#111111")
+          print("verify-requirements-and-fonts passed.")
+          PY
+
+  verify-inline-packages-no-reqfile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ci-setup with inline quoted packages and no requirements file
+        uses: ./
+        with:
+          python-version: '3.12'
+          packages: "'google-auth[requests]==2.38.0' matplotlib"
+          fonts: 'true'
+          cache-suffix: inline-test
+
+      - name: Verify inline packages
+        shell: bash
+        run: |
+          python - <<'PY'
+          import google.auth
+          import google.auth.transport.requests
+          import matplotlib
+          from pathlib import Path
+
+          assert google.auth.__version__ == "2.38.0", google.auth.__version__
+          assert Path("/usr/share/fonts/opentype/noto/NotoSansTC-Regular.otf").exists()
+          print("verify-inline-packages-no-reqfile passed.")
+          PY
+
+  verify-deferred-install:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ci-setup preflight install
+        uses: ./
+        with:
+          python-version: '3.11'
+          packages: requests
+
+      - name: Run deferred uv install
+        shell: bash
+        run: uv pip install --system --python "$(which python)" pyarrow
+
+      - name: Verify both packages
+        shell: bash
+        run: |
+          python -c "import requests, pyarrow; print('verify-deferred-install passed:', pyarrow.__version__)"
+
+  verify-playwright-system-chrome:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ci-setup with playwright only (no browser download)
+        uses: ./
+        with:
+          python-version: '3.11'
+          packages: playwright
+
+      - name: Verify pre-installed Google Chrome launches with Playwright
+        shell: bash
+        run: |
+          which google-chrome
+          google-chrome --version
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(
+                  channel="chrome",
+                  headless=True,
+                  args=[
+                      "--disable-blink-features=AutomationControlled",
+                      "--no-sandbox",
+                      "--disable-setuid-sandbox",
+                  ],
+              )
+              page = browser.new_page()
+              page.set_content("<title>ok</title><h1>chrome-ready</h1>")
+              assert page.title() == "ok", page.title()
+              heading = page.locator("h1").inner_text()
+              assert heading == "chrome-ready", heading
+              browser.close()
+          print("verify-playwright-system-chrome passed.")
+          PY

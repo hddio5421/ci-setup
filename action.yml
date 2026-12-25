@@ -1,0 +1,79 @@
+name: 'Fast Python + uv + CJK Fonts Setup'
+description: 'Sets up Python, astral-sh/setup-uv with Actions cache, optional Noto Sans TC fonts (hddio5421/cjk-fonts), and installs requirements/packages with uv pip install --system.'
+inputs:
+  python-version:
+    description: 'Python version to set up via actions/setup-python@v6.'
+    required: false
+    default: '3.11'
+  requirements:
+    description: 'Space-separated path(s) to requirements file(s) to install.'
+    required: false
+    default: ''
+  packages:
+    description: 'Additional package specifications to install (space/newline-separated; quotes supported).'
+    required: false
+    default: ''
+  fonts:
+    description: 'Whether to install Traditional Chinese Noto Sans TC fonts via hddio5421/cjk-fonts@v1.'
+    required: false
+    default: 'false'
+  refresh-font-cache:
+    description: 'Forwarded to hddio5421/cjk-fonts@v1 refresh-cache input.'
+    required: false
+    default: 'false'
+  cache:
+    description: 'Enable uv cache via astral-sh/setup-uv@v7.'
+    required: false
+    default: 'true'
+  cache-dependency-glob:
+    description: 'Glob pattern for uv cache invalidation. Defaults to requirements input if set.'
+    required: false
+    default: ''
+  cache-suffix:
+    description: 'Cache key suffix for uv cache. Defaults to py<python-version>.'
+    required: false
+    default: ''
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v7
+      with:
+        enable-cache: ${{ inputs.cache }}
+        cache-dependency-glob: ${{ inputs.cache-dependency-glob || inputs.requirements }}
+        cache-suffix: ${{ inputs.cache-suffix || format('py{0}', inputs.python-version) }}
+        ignore-nothing-to-cache: true
+
+    - name: Install Traditional Chinese Fonts
+      if: inputs.fonts == 'true'
+      uses: hddio5421/cjk-fonts@v1
+      with:
+        refresh-cache: ${{ inputs.refresh-font-cache }}
+
+    - name: Install Python Dependencies with uv
+      if: inputs.requirements != '' || inputs.packages != ''
+      shell: bash
+      env:
+        REQ_FILE: ${{ inputs.requirements }}
+        EXTRA_PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        python - <<'PY'
+        import os, shlex, subprocess, sys
+
+        req_file = os.environ.get("REQ_FILE", "").strip()
+        extra_pkgs = os.environ.get("EXTRA_PACKAGES", "").strip()
+        cmd = ["uv", "pip", "install", "--system", "--python", sys.executable]
+        for path in shlex.split(req_file):
+            cmd.extend(["-r", path])
+        if extra_pkgs:
+            cmd.extend(shlex.split(extra_pkgs))
+        if len(cmd) > 6:
+            print("Running:", " ".join(cmd), flush=True)
+            subprocess.run(cmd, check=True)
+        PY
